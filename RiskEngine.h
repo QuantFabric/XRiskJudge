@@ -110,6 +110,8 @@ protected:
     bool Check(Message::PackMessage& msg);
     // 流速控制检查
     bool FlowLimited(Message::PackMessage& msg);
+    // 订单申报检查
+    bool OrderLimited(Message::PackMessage& msg);
     // 账户锁定检查
     bool AccountLocked(Message::PackMessage& msg);
     // 交易指令检查
@@ -162,7 +164,7 @@ private:
     Utils::XRiskJudgeConfig m_XRiskJudgeConfig;
     std::thread* m_WorkThread; 
     phmap::flat_hash_map<std::string,Message::TOrderStatus,phmap::Hash<std::string>,phmap::EqualTo<std::string>> m_PendingOrderMap;// OrderRef, TOrderStatus
-    phmap::flat_hash_map<std::string,std::list<Message::TOrderStatus>,phmap::Hash<std::string>,phmap::EqualTo<std::string>> m_TickerPendingOrderListMap; // Ticker, OrderList
+    phmap::flat_hash_map<RiskLimitKey,std::list<Message::TOrderStatus>,RiskLimitKeyHash> m_TickerPendingOrderListMap; // Account+Ticker, OrderList
     phmap::flat_hash_map<std::string,int,phmap::Hash<std::string>,phmap::EqualTo<std::string>> m_OrderCancelledCounterMap;// OrderRef, Cancelled Count
     phmap::flat_hash_map<std::string,int,phmap::Hash<std::string>,phmap::EqualTo<std::string>> m_AccountFlowLimitedMap;// Account, flow counter
     RiskDBManager* m_RiskDBManager;

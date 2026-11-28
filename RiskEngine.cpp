@@ -194,6 +194,9 @@ void RiskEngine::HandleOrderStatus(const Message::PackMessage& msg)
     const Message::TOrderStatus& OrderStatus = msg.OrderStatus;
     FMTLOG(fmtlog::INF, "RiskEngine::HandleOrderStatus, Product:{} Account:{} Ticker:{} OrderRef:{} OrderStatus:{}",
             OrderStatus.Product, OrderStatus.Account, OrderStatus.Ticker, OrderStatus.OrderRef, OrderStatus.OrderStatus);
+    RiskLimitKey key;
+    key.Account = OrderStatus.Account;
+    key.Ticker = OrderStatus.Ticker;
     // Add Pending Order
     if(Message::EOrderStatusType::EPARTTRADED == OrderStatus.OrderStatus ||
             Message::EOrderStatusType::EEXCHANGE_ACK == OrderStatus.OrderStatus ||
@@ -204,7 +207,7 @@ void RiskEngine::HandleOrderStatus(const Message::PackMessage& msg)
         if(m_PendingOrderMap.end() == it)
         {
             m_PendingOrderMap[OrderRef] = OrderStatus;
-            std::list<Message::TOrderStatus>& orderList = m_TickerPendingOrderListMap[OrderStatus.Ticker];
+            std::list<Message::TOrderStatus>& orderList = m_TickerPendingOrderListMap[key];
             orderList.push_back(OrderStatus);
             FMTLOG(fmtlog::INF, "RiskEngine::HandleOrderStatus, Add Pending Order, Product:{} Account:{} Ticker:{} OrderRef:{} Pending Number:{}",
                     OrderStatus.Product, OrderStatus.Account, OrderStatus.Ticker, OrderStatus.OrderRef, orderList.size());
@@ -219,7 +222,7 @@ void RiskEngine::HandleOrderStatus(const Message::PackMessage& msg)
     {
         // Remove Pending Order
         {
-            std::list<Message::TOrderStatus>& orderList = m_TickerPendingOrderListMap[OrderStatus.Ticker];
+            std::list<Message::TOrderStatus>& orderList = m_TickerPendingOrderListMap[key];
             auto it = std::find_if(orderList.begin(), orderList.end(),
                 [&](const Message::TOrderStatus& o) {
                     return Utils::equalWith(o.OrderRef, OrderStatus.OrderRef);
@@ -344,6 +347,11 @@ bool RiskEngine::Check(Message::PackMessage& msg)
         {
             ret = false;
         }
+        // 订单申报检查
+        if(ret && !OrderLimited(msg))
+        {
+            ret = false;
+        }
         // 账户锁定检查
         if(ret && !AccountLocked(msg))
         {
@@ -392,16 +400,6 @@ bool RiskEngine::Check(Message::PackMessage& msg)
         }
         else
         {
-            if(Message::EMessageType::EOrderRequest == msg.MessageType)
-            {
-                msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
-                XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.RiskID, "{}", m_XRiskJudgeConfig.RiskID);
-            }
-            else if(Message::EMessageType::EActionRequest == msg.MessageType)
-            {
-                msg.ActionRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
-                XRiskJudge::FormatToFixedBuffer(msg.ActionRequest.RiskID, "{}", m_XRiskJudgeConfig.RiskID);
-            }
             Message::PackMessage message;
             memset(&message, 0, sizeof(message));
             message.MessageType = Message::EMessageType::ERiskReport;
@@ -411,6 +409,9 @@ bool RiskEngine::Check(Message::PackMessage& msg)
             XRiskJudge::FormatToFixedBuffer(RiskEvent.RiskID, "{}", m_XRiskJudgeConfig.RiskID);
             if(Message::EMessageType::EOrderRequest == msg.MessageType)
             {
+                msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
+                XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.RiskID, "{}", m_XRiskJudgeConfig.RiskID);
+                RiskEvent.ErrorID = msg.OrderRequest.ErrorID;
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Account, "{}", msg.OrderRequest.Account);
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Ticker, "{}", msg.OrderRequest.Ticker);
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Event, "{}", msg.OrderRequest.ErrorMsg);
@@ -419,6 +420,9 @@ bool RiskEngine::Check(Message::PackMessage& msg)
             }
             else if(Message::EMessageType::EActionRequest == msg.MessageType)
             {
+                msg.ActionRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
+                XRiskJudge::FormatToFixedBuffer(msg.ActionRequest.RiskID, "{}", m_XRiskJudgeConfig.RiskID);
+                RiskEvent.ErrorID = msg.ActionRequest.ErrorID;
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Account, "{}", msg.ActionRequest.Account);
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Event, "{}", msg.ActionRequest.ErrorMsg);
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Trader, "{:#X}", msg.ActionRequest.EngineID);
@@ -487,7 +491,7 @@ bool RiskEngine::FlowLimited(Message::PackMessage& msg)
                                 "OrderRequest FlowLimited, ErrorID:{} flow:{} limit:{} Product:{} Account:{} EngineID:{}",
                                 msg.OrderRequest.ErrorID, m_AccountFlowLimitedMap[Account], limitIt->second.FlowLimit,
                                 msg.OrderRequest.Product, msg.OrderRequest.Account, msg.OrderRequest.EngineID);
-                FMTLOG(fmtlog::WRN, "RiskEngine::FlowLimited Check failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "RiskEngine::FlowLimited Check failed:{}", msg.OrderRequest.ErrorMsg);
             }
             else if(Message::EMessageType::EActionRequest == msg.MessageType)
             {
@@ -497,35 +501,7 @@ bool RiskEngine::FlowLimited(Message::PackMessage& msg)
                                 "ActionRequest FlowLimited, ErrorID:{} flow:{} limit:{} Account:{} EngineID:{}",
                                 msg.ActionRequest.ErrorID, m_AccountFlowLimitedMap[Account], limitIt->second.FlowLimit,
                                 msg.ActionRequest.Account, msg.ActionRequest.EngineID);
-                FMTLOG(fmtlog::WRN, "RiskEngine::FlowLimited Check failed, {}", msg.ActionRequest.ErrorMsg);
-            }
-        }
-        else
-        {
-            if(limitIt->second.OrderCount + 1 > limitIt->second.OrderLimit)
-            {
-                ret = false;
-            }
-            if(!ret)
-            {
-                if(Message::EMessageType::EOrderRequest == msg.MessageType)
-                {
-                    msg.OrderRequest.ErrorID =  Message::ERiskRejectedType::EREQUEST_LIMITED;
-                    msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
-                    XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
-                                    "OrderRequest Limited, Account:{} Ticker:{} OrderCount:{} OrderLimit:{}",
-                                    msg.OrderRequest.Account, msg.OrderRequest.Ticker, limitIt->second.OrderCount + 1, limitIt->second.OrderLimit);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::FlowLimited Check failed, {}", msg.OrderRequest.ErrorMsg);
-                }
-                else if(Message::EMessageType::EActionRequest == msg.MessageType)
-                {
-                    msg.ActionRequest.ErrorID =  Message::ERiskRejectedType::EREQUEST_LIMITED;
-                    msg.ActionRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
-                    XRiskJudge::FormatToFixedBuffer(msg.ActionRequest.ErrorMsg,
-                                    "ActionRequest Limited, Account:{} OrderRef:{} OrderCount:{} OrderLimit:{}",
-                                    msg.ActionRequest.Account, msg.ActionRequest.OrderRef, limitIt->second.OrderCount + 1, limitIt->second.OrderLimit);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::FlowLimited Check failed, {}", msg.ActionRequest.ErrorMsg);
-                }
+                FMTLOG(fmtlog::WRN, "RiskEngine::FlowLimited Check failed:{}", msg.ActionRequest.ErrorMsg);
             }
         }
     }
@@ -539,7 +515,7 @@ bool RiskEngine::FlowLimited(Message::PackMessage& msg)
             XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                             "OrderRequest FlowLimited, Account:{} not found FlowLimit",
                             msg.OrderRequest.Product, msg.OrderRequest.Account);
-            FMTLOG(fmtlog::WRN, "RiskEngine::FlowLimited Check failed, {}", msg.OrderRequest.ErrorMsg);
+            FMTLOG(fmtlog::WRN, "RiskEngine::FlowLimited Check failed:{}", msg.OrderRequest.ErrorMsg);
         }
         else if(Message::EMessageType::EActionRequest == msg.MessageType)
         {
@@ -547,9 +523,84 @@ bool RiskEngine::FlowLimited(Message::PackMessage& msg)
             msg.ActionRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
             XRiskJudge::FormatToFixedBuffer(msg.ActionRequest.ErrorMsg,
                             "ActionRequest FlowLimited, Account:{} not found FlowLimit", msg.ActionRequest.Account);
-            FMTLOG(fmtlog::WRN, "RiskEngine::FlowLimited Check failed, {}", msg.ActionRequest.ErrorMsg);
+            FMTLOG(fmtlog::WRN, "RiskEngine::FlowLimited Check failed:{}", msg.ActionRequest.ErrorMsg);
         }
     }
+    return ret;
+}
+
+bool RiskEngine::OrderLimited(Message::PackMessage& msg)
+{
+    bool ret = true;
+    
+    if(Message::EMessageType::EOrderRequest == msg.MessageType)
+    {
+        std::string Account = msg.OrderRequest.Account;
+        RiskLimitKey key;
+        key.Account = Account;
+        key.Ticker = "";
+        auto limitIt = m_RiskLimitMap.find(key);
+        if(m_RiskLimitMap.end() != limitIt)
+        {
+            if(limitIt->second.OrderCount + 1 > limitIt->second.OrderLimit)
+            {
+                ret = false;
+            }
+            if(!ret)
+            {
+                msg.OrderRequest.ErrorID =  Message::ERiskRejectedType::EREQUEST_LIMITED;
+                msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
+                XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
+                                "OrderRequest Limited, Account:{} OrderCount:{} OrderLimit:{}",
+                                msg.OrderRequest.Account, msg.OrderRequest.Ticker, limitIt->second.OrderCount + 1, limitIt->second.OrderLimit);
+                FMTLOG(fmtlog::WRN, "RiskEngine::OrderLimited Check failed:{}", msg.OrderRequest.ErrorMsg);
+            }
+        }
+        else
+        {
+            ret = false;
+            msg.OrderRequest.ErrorID =  Message::ERiskRejectedType::EACCOUNT_NOT_FOUND;
+            msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
+            XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
+                            "OrderRequest Limited Account:{} not found OrderLimit",
+                            msg.OrderRequest.Product, msg.OrderRequest.Account);
+            FMTLOG(fmtlog::WRN, "RiskEngine::OrderLimited Check failed:{}", msg.OrderRequest.ErrorMsg);
+        }
+        if(ret)
+        {
+            RiskLimitKey key;
+            key.Account = Account;
+            key.Ticker = msg.OrderRequest.Ticker;
+            auto limitIt = m_RiskLimitMap.find(key);
+            if(m_RiskLimitMap.end() != limitIt)
+            {
+                if(limitIt->second.OrderCount + 1 > limitIt->second.OrderLimit)
+                {
+                    ret = false;
+                }
+                if(!ret)
+                {
+                    msg.OrderRequest.ErrorID =  Message::ERiskRejectedType::EREQUEST_LIMITED;
+                    msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
+                    XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
+                                    "OrderRequest Limited, Account:{} Ticker:{} OrderCount:{} OrderLimit:{}",
+                                    msg.OrderRequest.Account, msg.OrderRequest.Ticker, limitIt->second.OrderCount + 1, limitIt->second.OrderLimit);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::OrderLimited Check failed:{}", msg.OrderRequest.ErrorMsg);
+                }
+            }
+            else
+            {
+                ret = false;
+                msg.OrderRequest.ErrorID =  Message::ERiskRejectedType::ETICKER_NOT_FOUND;
+                msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
+                XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
+                                "OrderRequest Limited, Account:{} Ticker:{} not found OrderLimit",
+                                msg.OrderRequest.Product, msg.OrderRequest.Account, msg.OrderRequest.Ticker);
+                FMTLOG(fmtlog::WRN, "RiskEngine::OrderLimited Check failed, {}", msg.OrderRequest.ErrorMsg);
+            }
+        }
+    }
+
     return ret;
 }
 
@@ -571,7 +622,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                 msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "AccountLocked, Account:{} ban BUY/SELL", msg.OrderRequest.Account);
-                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                 return ret;
             }
             else if(msg.OrderRequest.Offset == Message::EOrderOffset::EOPEN && accountIt->second.LockSide == Message::EAccountLockSide::ELOCK_OPEN)
@@ -581,7 +632,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                 msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "AccountLocked, Account:{} ban OPEN", msg.OrderRequest.Account);
-                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                 return ret;
             }
             else if(msg.OrderRequest.Offset != Message::EOrderOffset::EOPEN && accountIt->second.LockSide == Message::EAccountLockSide::ELOCK_CLOSE)
@@ -591,7 +642,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                 msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "AccountLocked, Account:{} ban CLOSE", msg.OrderRequest.Account);
-                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                 return ret;
             }
             else if(msg.OrderRequest.Direction == Message::EOrderDirection::EBUY)
@@ -603,7 +654,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} ban BUY", msg.OrderRequest.Account);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::EOPEN && accountIt->second.LockSide == Message::EAccountLockSide::ELOCK_BUY_OPEN)
@@ -613,7 +664,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} ban BUY OPEN", msg.OrderRequest.Account);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE && accountIt->second.LockSide == Message::EAccountLockSide::ELOCK_BUY_CLOSE)
@@ -623,7 +674,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} ban BUY CLOSE", msg.OrderRequest.Account);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE_TODAY && accountIt->second.LockSide == Message::EAccountLockSide::ELOCK_BUY_CLOSE_TODAY)
@@ -633,7 +684,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} ban BUY CLOSE TODAY", msg.OrderRequest.Account);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE_YESTODAY && accountIt->second.LockSide == Message::EAccountLockSide::ELOCK_BUY_CLOSE_YESTODAY)
@@ -643,7 +694,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} ban BUY CLOSE YESTODAY", msg.OrderRequest.Account);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
             }
@@ -656,7 +707,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} ban SELL", msg.OrderRequest.Account);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::EOPEN && accountIt->second.LockSide == Message::EAccountLockSide::ELOCK_SELL_OPEN)
@@ -666,7 +717,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} ban SELL OPEN", msg.OrderRequest.Account);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE && accountIt->second.LockSide == Message::EAccountLockSide::ELOCK_SELL_CLOSE)
@@ -676,7 +727,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} ban SELL CLOSE", msg.OrderRequest.Account);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE_TODAY && accountIt->second.LockSide == Message::EAccountLockSide::ELOCK_SELL_CLOSE_TODAY)
@@ -686,7 +737,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} ban SELL CLOSE TODAY", msg.OrderRequest.Account);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE_YESTODAY && accountIt->second.LockSide == Message::EAccountLockSide::ELOCK_SELL_CLOSE_YESTODAY)
@@ -696,7 +747,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} ban SELL CLOSE YESTODAY", msg.OrderRequest.Account);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
             }
@@ -719,7 +770,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                 msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "AccountLocked, Account:{} Ticker:{} ban BUY/SELL", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                 return ret;
             }
             else if(msg.OrderRequest.Offset == Message::EOrderOffset::EOPEN && tickerIt->second.LockSide == Message::EAccountLockSide::ELOCK_OPEN)
@@ -729,7 +780,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                 msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "AccountLocked, Account:{} Ticker:{} ban OPEN", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                 return ret;
             }
             else if(msg.OrderRequest.Offset != Message::EOrderOffset::EOPEN && tickerIt->second.LockSide == Message::EAccountLockSide::ELOCK_CLOSE)
@@ -739,7 +790,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                 msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "AccountLocked, Account:{} Ticker:{} ban CLOSE", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                 return ret;
             }
             else if(msg.OrderRequest.Direction == Message::EOrderDirection::EBUY)
@@ -751,7 +802,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} Ticker:{} ban BUY", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::EOPEN && tickerIt->second.LockSide == Message::EAccountLockSide::ELOCK_BUY_OPEN)
@@ -761,7 +812,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} Ticker:{} ban BUY OPEN", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE && tickerIt->second.LockSide == Message::EAccountLockSide::ELOCK_BUY_CLOSE)
@@ -771,7 +822,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} Ticker:{} ban BUY CLOSE", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE_TODAY && tickerIt->second.LockSide == Message::EAccountLockSide::ELOCK_BUY_CLOSE_TODAY)
@@ -781,7 +832,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} Ticker:{} ban BUY CLOSE TODAY", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE_YESTODAY && tickerIt->second.LockSide == Message::EAccountLockSide::ELOCK_BUY_CLOSE_YESTODAY)
@@ -791,7 +842,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} Ticker:{} ban BUY CLOSE YESTODAY", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
             }
@@ -804,7 +855,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} Ticker:{} ban SELL", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::EOPEN && tickerIt->second.LockSide == Message::EAccountLockSide::ELOCK_SELL_OPEN)
@@ -814,7 +865,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} Ticker:{} ban SELL OPEN", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE && tickerIt->second.LockSide == Message::EAccountLockSide::ELOCK_SELL_CLOSE)
@@ -824,7 +875,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} Ticker:{} ban SELL CLOSE", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE_TODAY && tickerIt->second.LockSide == Message::EAccountLockSide::ELOCK_SELL_CLOSE_TODAY)
@@ -834,7 +885,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} Ticker:{} ban SELL CLOSE TODAY", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
                 else if(msg.OrderRequest.Offset == Message::EOrderOffset::ECLOSE_YESTODAY && tickerIt->second.LockSide == Message::EAccountLockSide::ELOCK_SELL_CLOSE_YESTODAY)
@@ -844,7 +895,7 @@ bool RiskEngine::AccountLocked(Message::PackMessage& msg)
                     msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "AccountLocked, Account:{} Ticker:{} ban SELL CLOSE YESTODAY", msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::AccountLocked Check failed:{}", msg.OrderRequest.ErrorMsg);
                     return ret;
                 }
             }
@@ -868,7 +919,7 @@ bool RiskEngine::TransactionCommand(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "TransactionCommand, Account:{} Ticker:{} Volume:{} exceeded MaxVolume:{}",
                                 msg.OrderRequest.Account, msg.OrderRequest.Ticker, msg.OrderRequest.Volume, tickerIt->second.MaxVolume);
-                FMTLOG(fmtlog::WRN, "RiskEngine::TransactionCommand Check failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "RiskEngine::TransactionCommand Check failed:{}", msg.OrderRequest.ErrorMsg);
                 ret = false;
             }
             else if(isPriceInvalid(msg.OrderRequest.Price, tickerIt->second.PriceTick))
@@ -878,7 +929,7 @@ bool RiskEngine::TransactionCommand(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "TransactionCommand, Account:{} Ticker:{} Price:{} invalid PriceTick:{}",
                                 msg.OrderRequest.Account, msg.OrderRequest.Ticker, msg.OrderRequest.Price, tickerIt->second.PriceTick);
-                FMTLOG(fmtlog::WRN, "RiskEngine::TransactionCommand Check failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "RiskEngine::TransactionCommand Check failed:{}", msg.OrderRequest.ErrorMsg);
                 ret = false;
             }
         }
@@ -889,7 +940,7 @@ bool RiskEngine::TransactionCommand(Message::PackMessage& msg)
             XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                             "TransactionCommand, Account:{} Ticker:{} not found",
                             msg.OrderRequest.Account, msg.OrderRequest.Ticker);
-            FMTLOG(fmtlog::WRN, "RiskEngine::TransactionCommand Check failed, {}", msg.OrderRequest.ErrorMsg);
+            FMTLOG(fmtlog::WRN, "RiskEngine::TransactionCommand Check failed:{}", msg.OrderRequest.ErrorMsg);
             ret = false;
         }
     }
@@ -901,10 +952,12 @@ bool RiskEngine::SelfMatched(Message::PackMessage& msg)
     bool ret = true;
     if(Message::EMessageType::EOrderRequest == msg.MessageType)
     {
-        std::string Ticker = msg.OrderRequest.Ticker;
-        std::list<Message::TOrderStatus>& orderList = m_TickerPendingOrderListMap[Ticker];
-        FMTLOG(fmtlog::INF, "RiskEngine::SelfMatched Check, Ticker:{}, Pending Order Number:{}",
-                msg.OrderRequest.Ticker, orderList.size());
+        RiskLimitKey key;
+        key.Account = msg.OrderRequest.Account;
+        key.Ticker = msg.OrderRequest.Ticker;
+        std::list<Message::TOrderStatus>& orderList = m_TickerPendingOrderListMap[key];
+        FMTLOG(fmtlog::INF, "RiskEngine::SelfMatched Check Account:{} Ticker:{} Pending Order Number:{}",
+                msg.OrderRequest.Account, msg.OrderRequest.Ticker, orderList.size());
         for (auto it = orderList.begin(); orderList.end() != it; it++)
         {
             switch (msg.OrderRequest.Direction)
@@ -940,9 +993,9 @@ bool RiskEngine::SelfMatched(Message::PackMessage& msg)
                 msg.OrderRequest.ErrorID = Message::ERiskRejectedType::ESELF_MATCHED;
                 msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
-                                "SelfMatched, ErrorID:{} Product:{} Account:{} OrderToken:{}, Matched OrderRef:{}",
-                                msg.OrderRequest.ErrorID, msg.OrderRequest.Product, msg.OrderRequest.Account, msg.OrderRequest.OrderToken, it->OrderRef);
-                FMTLOG(fmtlog::WRN, "RiskEngine::SelfMatched Check failed, {}", msg.OrderRequest.ErrorMsg);
+                                "SelfMatched, ErrorID:{} Account:{} Ticker:{} OrderToken:{} Matched OrderRef:{}",
+                                msg.OrderRequest.ErrorID, msg.OrderRequest.Account, msg.OrderRequest.Ticker, msg.OrderRequest.OrderToken, it->OrderRef);
+                FMTLOG(fmtlog::WRN, "RiskEngine::SelfMatched Check failed:{}", msg.OrderRequest.ErrorMsg);
                 break;
             }
         }
@@ -959,44 +1012,93 @@ bool RiskEngine::CancelLimited(Message::PackMessage& msg)
         auto it = m_PendingOrderMap.find(OrderRef);
         if(m_PendingOrderMap.end() != it)
         {
-            RiskLimitKey key;
-            key.Account = it->second.Account;
-            key.Ticker = it->second.Ticker;
-            int CancelRequestCount = 0;
-            auto tickerIt = m_RiskLimitMap.find(key);
-            if(tickerIt != m_RiskLimitMap.end())
+            // 账户级别检查
             {
-                CancelRequestCount = tickerIt->second.CancelCount;
-                CancelRequestCount += 1;
-                if(CancelRequestCount > tickerIt->second.CancelLimit)
+                RiskLimitKey key;
+                key.Account = it->second.Account;
+                key.Ticker = "";
+                int CancelCount = 0;
+                auto tickerIt = m_RiskLimitMap.find(key);
+                if(tickerIt != m_RiskLimitMap.end())
                 {
-                    msg.ActionRequest.ErrorID = Message::ERiskRejectedType::ETICKER_ACTION_LIMITED;
-                    msg.ActionRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
-                    ret = false;
-                    XRiskJudge::FormatToFixedBuffer(msg.ActionRequest.ErrorMsg,
-                                    "CancelLimited, ErrorID:{} Product:{} Account:{} Ticker:{} OrderRef:{}, CancelRequestCount:{} Ticker Cancel Limit:{}",
-                                    msg.ActionRequest.ErrorID, it->second.Product, it->second.Account, tickerIt->second.Ticker, it->second.OrderRef,
-                                    CancelRequestCount, tickerIt->second.CancelLimit);
-                    FMTLOG(fmtlog::WRN, "RiskEngine::CancelLimited Check failed, {}", msg.ActionRequest.ErrorMsg);
-                }
-                // Order Cancelled Limit
-                if(ret)
-                {
-                    int& CancelRequestCount = m_OrderCancelledCounterMap[OrderRef];
-                    CancelRequestCount += 1;
-                    if(CancelRequestCount > tickerIt->second.OrderCancelLimit)
+                    CancelCount = tickerIt->second.CancelCount;
+                    CancelCount += 1;
+                    if(CancelCount > tickerIt->second.CancelLimit)
                     {
-                        msg.ActionRequest.ErrorID = Message::ERiskRejectedType::EORDER_ACTION_LIMITED;
+                        msg.ActionRequest.ErrorID = Message::ERiskRejectedType::ETICKER_ACTION_LIMITED;
                         msg.ActionRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                         ret = false;
                         XRiskJudge::FormatToFixedBuffer(msg.ActionRequest.ErrorMsg,
-                                        "CancelLimited, ErrorID:{} Product:{} Account:{} Ticker:{} OrderRef:{}, CancelRequestCount:{} Order Cancel Limit:{}",
-                                        msg.ActionRequest.ErrorID, it->second.Product, it->second.Account, tickerIt->second.Ticker,
-                                        it->second.OrderRef, CancelRequestCount, tickerIt->second.OrderCancelLimit);
-                        FMTLOG(fmtlog::WRN, "RiskEngine::CancelLimited Check failed, {}", msg.ActionRequest.ErrorMsg);
+                                        "CancelLimited, ErrorID:{} Account:{} Ticker:{} OrderRef:{} CancelCount:{} Account Cancel Limit:{}",
+                                        msg.ActionRequest.ErrorID, it->second.Account, tickerIt->second.Ticker, it->second.OrderRef,
+                                        CancelCount, tickerIt->second.CancelLimit);
+                        FMTLOG(fmtlog::WRN, "RiskEngine::CancelLimited Check failed:{}", msg.ActionRequest.ErrorMsg);
                     }
                 }
+                else
+                {
+                    msg.ActionRequest.ErrorID = Message::ERiskRejectedType::EACCOUNT_NOT_FOUND;
+                    msg.ActionRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
+                    ret = false;
+                    XRiskJudge::FormatToFixedBuffer(msg.ActionRequest.ErrorMsg,
+                                    "CancelLimited, ErrorID:{} Account:{} not found",
+                                    msg.ActionRequest.ErrorID, it->second.Account);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::CancelLimited Check failed:{}", msg.ActionRequest.ErrorMsg);
+                }
             }
+            if(ret)
+            {
+                // Ticker级别检查
+                RiskLimitKey key;
+                key.Account = it->second.Account;
+                key.Ticker = it->second.Ticker;
+                int CancelCount = 0;
+                auto tickerIt = m_RiskLimitMap.find(key);
+                if(tickerIt != m_RiskLimitMap.end())
+                {
+                    CancelCount = tickerIt->second.CancelCount;
+                    CancelCount += 1;
+                    if(CancelCount > tickerIt->second.CancelLimit)
+                    {
+                        msg.ActionRequest.ErrorID = Message::ERiskRejectedType::ETICKER_ACTION_LIMITED;
+                        msg.ActionRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
+                        ret = false;
+                        XRiskJudge::FormatToFixedBuffer(msg.ActionRequest.ErrorMsg,
+                                        "CancelLimited, ErrorID:{} Account:{} Ticker:{} OrderRef:{} CancelCount:{} Ticker Cancel Limit:{}",
+                                        msg.ActionRequest.ErrorID, it->second.Account, tickerIt->second.Ticker, it->second.OrderRef,
+                                        CancelCount, tickerIt->second.CancelLimit);
+                        FMTLOG(fmtlog::WRN, "RiskEngine::CancelLimited Check failed:{}", msg.ActionRequest.ErrorMsg);
+                    }
+                    // Order Cancelled Limit
+                    if(ret)
+                    {
+                        int& OrderCancelCount = m_OrderCancelledCounterMap[OrderRef];
+                        OrderCancelCount += 1;
+                        if(OrderCancelCount > tickerIt->second.OrderCancelLimit)
+                        {
+                            msg.ActionRequest.ErrorID = Message::ERiskRejectedType::EORDER_ACTION_LIMITED;
+                            msg.ActionRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
+                            ret = false;
+                            XRiskJudge::FormatToFixedBuffer(msg.ActionRequest.ErrorMsg,
+                                            "CancelLimited, ErrorID:{} Account:{} Ticker:{} OrderRef:{}, CancelCount:{} Order Cancel Limit:{}",
+                                            msg.ActionRequest.ErrorID, it->second.Account, tickerIt->second.Ticker,
+                                            it->second.OrderRef, OrderCancelCount, tickerIt->second.OrderCancelLimit);
+                            FMTLOG(fmtlog::WRN, "RiskEngine::CancelLimited Check failed:{}", msg.ActionRequest.ErrorMsg);
+                        }
+                    }
+                }
+                else
+                {
+                    msg.ActionRequest.ErrorID = Message::ERiskRejectedType::ETICKER_NOT_FOUND;
+                    msg.ActionRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
+                    ret = false;
+                    XRiskJudge::FormatToFixedBuffer(msg.ActionRequest.ErrorMsg,
+                                    "CancelLimited, ErrorID:{} Account:{} Ticker:{} not found",
+                                    msg.ActionRequest.ErrorID, it->second.Account, it->second.Ticker);
+                    FMTLOG(fmtlog::WRN, "RiskEngine::CancelLimited Check failed:{}", msg.ActionRequest.ErrorMsg);
+                }
+            }
+
         }
     }
     return ret;
@@ -1032,7 +1134,7 @@ bool RiskEngine::StrategyPositionLimitCheck(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "StrategyPositionLimit exceeded, Account:{} Ticker:{} EngineID:{} Long:{} Volume:{} LongLimit:{}",
                                 key.Account,key.Ticker,  key.EngineID, longVolume, volume, positionIt->second.LongLimit);
-                FMTLOG(fmtlog::WRN, "StrategyPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "StrategyPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
             }
         }
         else
@@ -1045,7 +1147,7 @@ bool RiskEngine::StrategyPositionLimitCheck(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "StrategyPositionLimit exceeded, Account:{} Ticker:{} EngineID:{} Short:{} Volume:{} ShortLimit:{}",
                                 key.Account, key.Ticker, key.EngineID, shortVolume, volume, positionIt->second.ShortLimit);
-                FMTLOG(fmtlog::WRN, "StrategyPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "StrategyPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
             }
         }
     }
@@ -1057,7 +1159,7 @@ bool RiskEngine::StrategyPositionLimitCheck(Message::PackMessage& msg)
         XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                         "StrategyPositionLimit Account:{} Ticker:{} EngineID:{} not found LongLimit/ShortLimit",
                         key.Account, key.Ticker, key.EngineID);
-        FMTLOG(fmtlog::WRN, "StrategyPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+        FMTLOG(fmtlog::WRN, "StrategyPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
     }
     return ret;
 }
@@ -1103,7 +1205,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "short position insufficient, Account:{} Ticker:{} ShortPos:{} CloseVol:{}",
                                     key.Account, key.Ticker, shortVol, volume);
-                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                     return false;
                 }
                 newShort -= volume;
@@ -1125,7 +1227,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "long position insufficient, Account:{} Ticker:{} LongPos:{} CloseVol:{}",
                                     key.Account, key.Ticker, longVol, volume);
-                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                     return false;
                 }
                 newLong -= volume;
@@ -1145,7 +1247,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "Margin Sell Close long exceeds position, Account:{} Ticker:{} LongPos:{} CloseVol:{}",
                                     key.Account, key.Ticker, longVol, volume);
-                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                 return false;
             }
             newLong -= volume;
@@ -1164,7 +1266,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "Repay Stock Buy Close short exceeds position, Account:{} Ticker:{} ShortPos:{} CloseVol:{}",
                                     key.Account, key.Ticker, shortVol, volume);
-                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                 return false;
             }
             newShort -= volume;
@@ -1179,7 +1281,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "Direct Repay Stock exceeds long position, Account:{} Ticker:{} LongPos:{} CloseVol:{}",
                                     key.Account, key.Ticker, longVol, volume);
-                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                 return false;
             }
             // 现券还券平空头
@@ -1190,7 +1292,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "Direct Repay Stock exceeds short position, Account:{} Ticker:{} ShortPos:{} CloseVol:{}",
                                     key.Account, key.Ticker, shortVol, volume);
-                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                 return false;
             }
             newShort -= volume;
@@ -1206,7 +1308,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "Long position exceeds limit, Account:{} Ticker:{} NewLong:{} Limit:{}",
                                 key.Account, key.Ticker, newLong, limit.LongLimit);
-                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                 return false;
             }
             if(direction == Message::EOrderDirection::ESELL && newShort > limit.ShortLimit)
@@ -1216,7 +1318,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "Short position exceeds limit, Account:{} Ticker:{} NewShort:{} Limit:{}",
                                 key.Account, key.Ticker, newShort, limit.ShortLimit);
-                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                 return false;
             }
             if(direction == Message::EOrderDirection::EMARGIN_BUY && newLong > limit.LongLimit)
@@ -1226,7 +1328,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "Margin Long position exceeds limit, Account:{} Ticker:{} NewLong:{} Limit:{}",
                                 key.Account, key.Ticker, newLong, limit.LongLimit);
-                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                 return false;
             }
             if(direction == Message::EOrderDirection::ESHORT_SELL && newShort > limit.ShortLimit)
@@ -1236,7 +1338,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "ShortSell position exceeds limit, Account:{} Ticker:{} NewShort:{} Limit:{}",
                                 key.Account, key.Ticker, newShort, limit.ShortLimit);
-                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                 return false;
             }
         }
@@ -1257,7 +1359,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "Net exposure exceeds limit, Account:{} Ticker:{} Net:{} ExposureLowerLimit:{}",
                                     key.Account, key.Ticker, net, limit.ExposureLowerLimit);
-                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                     return false;
                 }
             }
@@ -1272,7 +1374,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "Net exposure exceeds limit, Account:{} Ticker:{} Net:{} ExposureLowerLimit:{}",
                                     key.Account, key.Ticker, net, limit.ExposureLowerLimit);
-                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                     return false;
                 }
             }
@@ -1292,7 +1394,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "Net exposure exceeds limit, Account:{} Ticker:{} Net:{} ExposureUpperLimit:{}",
                                     key.Account, key.Ticker, net, limit.ExposureUpperLimit);
-                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                     return false;
                 }
             }
@@ -1307,7 +1409,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
                     XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                     "Net exposure exceeds limit, Account:{} Ticker:{} Net:{} ExposureUpperLimit:{}",
                                     key.Account, key.Ticker, net, limit.ExposureUpperLimit);
-                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+                    FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
                     return false;
                 }
             }
@@ -1320,7 +1422,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
         XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                         "Account:{} Ticker:{} not found LongLimit/ShortLimit/ExposureLowerLimit/ExposureUpperLimit",
                         key.Account, key.Ticker);
-        FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed, {}", msg.OrderRequest.ErrorMsg);
+        FMTLOG(fmtlog::WRN, "AccountPositionLimitCheck failed:{}", msg.OrderRequest.ErrorMsg);
         return false;
     }
     return true;
@@ -1328,6 +1430,7 @@ bool RiskEngine::AccountPositionLimitCheck(Message::PackMessage& msg)
 
 void RiskEngine::UpdateTickerRiskLimit(const Message::TOrderStatus& OrderStatus)
 {
+    // 撤单计数
     bool cancelled = Message::EOrderStatusType::EPARTTRADED_CANCELLED == OrderStatus.OrderStatus ||
                         Message::EOrderStatusType::ECANCELLED == OrderStatus.OrderStatus;
     if(cancelled)
@@ -1396,6 +1499,7 @@ void RiskEngine::UpdateTickerRiskLimit(const Message::TOrderStatus& OrderStatus)
 
 void RiskEngine::UpdateAccountRiskLimit(const Message::TOrderStatus& OrderStatus)
 {
+    // 撤单计数
     bool cancelled = Message::EOrderStatusType::EPARTTRADED_CANCELLED == OrderStatus.OrderStatus ||
                         Message::EOrderStatusType::ECANCELLED == OrderStatus.OrderStatus;
     if(cancelled)

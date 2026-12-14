@@ -552,7 +552,7 @@ bool RiskEngine::OrderLimited(Message::PackMessage& msg)
                 msg.OrderRequest.RiskStatus = Message::ERiskStatusType::ECHECKED_NOPASS;
                 XRiskJudge::FormatToFixedBuffer(msg.OrderRequest.ErrorMsg,
                                 "OrderRequest Limited, Account:{} OrderCount:{} OrderLimit:{}",
-                                msg.OrderRequest.Account, msg.OrderRequest.Ticker, limitIt->second.OrderCount + 1, limitIt->second.OrderLimit);
+                                msg.OrderRequest.Account, limitIt->second.OrderCount + 1, limitIt->second.OrderLimit);
                 FMTLOG(fmtlog::WRN, "RiskEngine::OrderLimited Check failed:{}", msg.OrderRequest.ErrorMsg);
             }
         }

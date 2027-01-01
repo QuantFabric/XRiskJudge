@@ -16,7 +16,7 @@
 #include "PackMessage.hpp"
 #include "FMTLogger.hpp"
 #include "SafeUtils.hpp"
-#include "LockFreeQueue.hpp"
+#include "PerfUtil.hpp"
 #include "phmap.h"
 #include <shared_mutex>
 #include <fmt/core.h>
@@ -44,7 +44,7 @@ public:
                                      std::allocator<std::pair<const HP_CONNID, Connection>>, 8, std::shared_mutex>
     ConnectionMapT;
     static ConnectionMapT m_sConnections;
-    static Utils::LockFreeQueue<Message::PackMessage> m_RequestMessageQueue;
+    static PerfUtil::LockFreeQueue<Message::PackMessage> m_RequestMessageQueue;
 protected:
     static En_HP_HandleResult __stdcall OnPrepareListen(HP_Server pSender, UINT_PTR soListen);
     static En_HP_HandleResult __stdcall OnAccept(HP_Server pSender, HP_CONNID dwConnID, UINT_PTR soClient);

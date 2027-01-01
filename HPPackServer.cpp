@@ -1,8 +1,10 @@
+#include "TimeUtil.hpp"
+
 #include "HPPackServer.h"
 
 
 HPPackServer::ConnectionMapT HPPackServer::m_sConnections;
-Utils::LockFreeQueue<Message::PackMessage> HPPackServer::m_RequestMessageQueue(1 << 12);
+PerfUtil::LockFreeQueue<Message::PackMessage> HPPackServer::m_RequestMessageQueue(1 << 12);
 
 HPPackServer::HPPackServer(const char *ip, unsigned int port)
 {
@@ -58,7 +60,7 @@ void HPPackServer::Start()
     }
     XRiskJudge::FormatToFixedBuffer(message.EventLog.App, "{}", APP_NAME);
     XRiskJudge::FormatToFixedBuffer(message.EventLog.Event, "{}", errorString);
-    XRiskJudge::FormatToFixedBuffer(message.EventLog.UpdateTime, "{}", Utils::getCurrentTimeUs());
+    XRiskJudge::FormatToFixedBuffer(message.EventLog.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
     while(!m_RequestMessageQueue.Push(message));
 }
 
@@ -83,7 +85,7 @@ void HPPackServer::SendData(HP_CONNID dwConnID, const unsigned char *pBuffer, in
         XRiskJudge::FormatToFixedBuffer(message.EventLog.Event,
                         "HPPackServer::SendData failed, sys error:{}, error code:{}, error message:{}",
                         SYS_GetLastErrorStr(), HP_Client_GetLastError(m_pServer), HP_Client_GetLastErrorDesc(m_pServer));
-        XRiskJudge::FormatToFixedBuffer(message.EventLog.UpdateTime, "{}", Utils::getCurrentTimeUs());
+        XRiskJudge::FormatToFixedBuffer(message.EventLog.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
         while(!m_RequestMessageQueue.Push(message));
     }
 }
@@ -153,7 +155,7 @@ En_HP_HandleResult __stdcall HPPackServer::OnReceive(HP_Server pSender, HP_CONNI
             XRiskJudge::FormatToFixedBuffer(msg.EventLog.Event,
                             "HPPackServer::OnReceive accept an new Client login from {}:{}, Account:{}",
                             szAddress, usPort, message.LoginRequest.Account);
-            XRiskJudge::FormatToFixedBuffer(msg.EventLog.UpdateTime, "{}",  Utils::getCurrentTimeUs());
+            XRiskJudge::FormatToFixedBuffer(msg.EventLog.UpdateTime, "{}",  TimeUtil::GetCurrentTimeUs());
             while(!m_RequestMessageQueue.Push(msg));
         }
     }
@@ -183,7 +185,7 @@ En_HP_HandleResult __stdcall HPPackServer::OnClose(HP_Server pSender, HP_CONNID 
         XRiskJudge::FormatToFixedBuffer(message.EventLog.Event,
                         "HPPackServer::OnClose have an connection dwConnID:{} Account:{} from {}:{} closed",
                         dwConnID, it->second.Account, szAddress, usPort);
-        XRiskJudge::FormatToFixedBuffer(message.EventLog.UpdateTime, "{}",  Utils::getCurrentTimeUs());
+        XRiskJudge::FormatToFixedBuffer(message.EventLog.UpdateTime, "{}",  TimeUtil::GetCurrentTimeUs());
         while(!m_RequestMessageQueue.Push(message));
 
         m_sConnections.erase(dwConnID);

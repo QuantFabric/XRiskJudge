@@ -10,7 +10,7 @@
 #include <unistd.h>
 #include "PackMessage.hpp"
 #include "FMTLogger.hpp"
-#include "LockFreeQueue.hpp"
+#include "PerfUtil.hpp"
 #include <shared_mutex>
 
 #define APP_NAME "XRiskJudge"

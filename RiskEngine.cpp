@@ -1,7 +1,11 @@
+#include "TimeUtil.hpp"
+
+#include "StringUtil.hpp"
+
 #include "RiskEngine.h"
 
 
-Utils::LockFreeQueue<Message::PackMessage> RiskEngine::m_RiskResponseQueue(1 << 12);
+PerfUtil::LockFreeQueue<Message::PackMessage> RiskEngine::m_RiskResponseQueue(1 << 12);
 phmap::flat_hash_map<RiskLimitKey,Message::TRiskReport,RiskLimitKeyHash> RiskEngine::m_RiskLimitMap;
 phmap::flat_hash_map<VirtualPositionKey,Message::TRiskReport,VirtualPositionKeyHash> RiskEngine::m_StrategyPositionLimitMap;
 phmap::flat_hash_map<RiskLimitKey,Message::TRiskReport,RiskLimitKeyHash> RiskEngine::m_AccountLockedMap;
@@ -17,7 +21,7 @@ RiskEngine::RiskEngine()
 void RiskEngine::LoadConfig(const std::string& yml)
 {
     std::string errorString;
-    bool ret = Utils::LoadXRiskJudgeConfig(yml.c_str(), m_XRiskJudgeConfig, errorString);
+    bool ret = ConfigUtil::LoadXRiskJudgeConfig(yml.c_str(), m_XRiskJudgeConfig, errorString);
     if(!ret)
     {
         FMTLOG(fmtlog::WRN, "RiskEngine::LoadXRiskJudgeConfig failed, {}", errorString);
@@ -25,9 +29,9 @@ void RiskEngine::LoadConfig(const std::string& yml)
     else
     {
         FMTLOG(fmtlog::INF, "RiskEngine::LoadConfig successed, LoadXRiskJudgeConfig {}", yml);
-        std::vector<Utils::TickerProperty> TickerPropertyList;
+        std::vector<ConfigUtil::TickerProperty> TickerPropertyList;
         std::string errorString;
-        bool ok = Utils::LoadTickerList(m_XRiskJudgeConfig.TickerListPath.c_str(), TickerPropertyList, errorString);
+        bool ok = ConfigUtil::LoadTickerList(m_XRiskJudgeConfig.TickerListPath.c_str(), TickerPropertyList, errorString);
         if(ok)
         {
             FMTLOG(fmtlog::INF, "RiskEngine LoadTickerList {} successed", m_XRiskJudgeConfig.TickerListPath);
@@ -41,7 +45,7 @@ void RiskEngine::LoadConfig(const std::string& yml)
             FMTLOG(fmtlog::WRN, "RiskEngine LoadTickerList {} failed, {}", m_XRiskJudgeConfig.TickerListPath, errorString);
         }
     }
-    m_RiskDBManager = Utils::Singleton<RiskDBManager>::GetInstance();
+    m_RiskDBManager = Utils::Singleton<Utils::RiskDBManager>::GetInstance();
     ret = m_RiskDBManager->LoadDataBase(m_XRiskJudgeConfig.RiskDBPath, errorString);
     if(!ret)
     {
@@ -106,7 +110,7 @@ void RiskEngine::WorkThreadFunc()
     XRiskJudge::FormatToFixedBuffer(message.EventLog.Event,
                     "Risk Service {} Start, RiskServerName:{}",
                     m_XRiskJudgeConfig.RiskID, m_XRiskJudgeConfig.RiskServerName);
-    XRiskJudge::FormatToFixedBuffer(message.EventLog.UpdateTime, "{}", Utils::getCurrentTimeUs());
+    XRiskJudge::FormatToFixedBuffer(message.EventLog.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
     HandleRequest(message);
 
     while (true)
@@ -225,7 +229,7 @@ void RiskEngine::HandleOrderStatus(const Message::PackMessage& msg)
             std::list<Message::TOrderStatus>& orderList = m_TickerPendingOrderListMap[key];
             auto it = std::find_if(orderList.begin(), orderList.end(),
                 [&](const Message::TOrderStatus& o) {
-                    return Utils::equalWith(o.OrderRef, OrderStatus.OrderRef);
+                    return StringUtil::EqualWith(o.OrderRef, OrderStatus.OrderRef);
                 });
             if (it != orderList.end())
             {
@@ -296,7 +300,7 @@ void RiskEngine::HandleAccountPosition(const Message::PackMessage& msg)
     }
 
     XRiskJudge::FormatToFixedBuffer(accountPos.RiskID, "{}", m_XRiskJudgeConfig.RiskID);
-    XRiskJudge::FormatToFixedBuffer(accountPos.UpdateTime, "{}", Utils::getCurrentTimeUs());
+    XRiskJudge::FormatToFixedBuffer(accountPos.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
     // Update SQLite PositionLimitTable
     std::string SQL;
     std::string errorString;
@@ -338,7 +342,7 @@ void RiskEngine::HandleActionRequest(Message::PackMessage& msg)
 bool RiskEngine::Check(Message::PackMessage& msg)
 {
     bool ret = true;
-    int start = Utils::getTimeUs();
+    int start = TimeUtil::GetTimeUs();
     if((Message::EMessageType::EOrderRequest == msg.MessageType && Message::ERiskStatusType::EPREPARE_CHECKED == msg.OrderRequest.RiskStatus) ||
             (Message::EMessageType::EActionRequest == msg.MessageType && Message::ERiskStatusType::EPREPARE_CHECKED == msg.ActionRequest.RiskStatus))
     {
@@ -416,7 +420,7 @@ bool RiskEngine::Check(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Ticker, "{}", msg.OrderRequest.Ticker);
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Event, "{}", msg.OrderRequest.ErrorMsg);
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Trader, "{:#X}", msg.OrderRequest.EngineID);
-                XRiskJudge::FormatToFixedBuffer(RiskEvent.UpdateTime, "{}", Utils::getCurrentTimeUs());
+                XRiskJudge::FormatToFixedBuffer(RiskEvent.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
             }
             else if(Message::EMessageType::EActionRequest == msg.MessageType)
             {
@@ -426,7 +430,7 @@ bool RiskEngine::Check(Message::PackMessage& msg)
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Account, "{}", msg.ActionRequest.Account);
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Event, "{}", msg.ActionRequest.ErrorMsg);
                 XRiskJudge::FormatToFixedBuffer(RiskEvent.Trader, "{:#X}", msg.ActionRequest.EngineID);
-                XRiskJudge::FormatToFixedBuffer(RiskEvent.UpdateTime, "{}", Utils::getCurrentTimeUs());
+                XRiskJudge::FormatToFixedBuffer(RiskEvent.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
             }
             memcpy(&message.RiskReport, &RiskEvent, sizeof(message.RiskReport));
             // 风控拦截事件报告
@@ -435,7 +439,7 @@ bool RiskEngine::Check(Message::PackMessage& msg)
         // 风控检查结果
         while(!m_RiskResponseQueue.Push(msg));
     }
-    int end = Utils::getTimeUs();
+    int end = TimeUtil::GetTimeUs();
     FMTLOG(fmtlog::INF, "RiskEngine::Check Risk Check Latency:{}us", end - start);
     return ret;
 }
@@ -443,8 +447,8 @@ bool RiskEngine::Check(Message::PackMessage& msg)
 bool RiskEngine::FlowLimited(Message::PackMessage& msg)
 {
     bool ret = true;
-    static long startTimeStampMs = Utils::getTimeMs();
-    long endTimeStampMs = Utils::getTimeMs();
+    static long startTimeStampMs = TimeUtil::GetTimeMs();
+    long endTimeStampMs = TimeUtil::GetTimeMs();
     long diff = endTimeStampMs - startTimeStampMs;
     std::string Account;
     if(Message::EMessageType::EOrderRequest == msg.MessageType)
@@ -473,7 +477,7 @@ bool RiskEngine::FlowLimited(Message::PackMessage& msg)
         }
         else
         {
-            startTimeStampMs = Utils::getTimeMs();
+            startTimeStampMs = TimeUtil::GetTimeMs();
             // reset counter when Timeout
             for (auto it = m_AccountFlowLimitedMap.begin(); m_AccountFlowLimitedMap.end() != it; it++)
             {
@@ -1443,7 +1447,7 @@ void RiskEngine::UpdateTickerRiskLimit(const Message::TOrderStatus& OrderStatus)
         {
             Message::TRiskReport& report = it->second;
             report.CancelCount += 1;
-            XRiskJudge::FormatToFixedBuffer(report.UpdateTime, "{}", Utils::getCurrentTimeUs());
+            XRiskJudge::FormatToFixedBuffer(report.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
             // Update SQLite RiskLimitTable
             std::string SQL = fmt::format("UPDATE RiskLimitTable SET RiskID='{}', CancelCount={}, Trader='{}', UpdateTime='{}' WHERE Account='{}' AND Ticker='{}';",
                                         report.RiskID, report.CancelCount, report.Trader, report.UpdateTime, report.Account, report.Ticker);
@@ -1474,7 +1478,7 @@ void RiskEngine::UpdateTickerRiskLimit(const Message::TOrderStatus& OrderStatus)
         {
             Message::TRiskReport& report = it->second;
             report.OrderCount += 1;
-            XRiskJudge::FormatToFixedBuffer(report.UpdateTime, "{}", Utils::getCurrentTimeUs());
+            XRiskJudge::FormatToFixedBuffer(report.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
             // Update SQLite RiskLimitTable
             std::string SQL = fmt::format("UPDATE RiskLimitTable SET RiskID='{}', OrderCount={}, Trader='{}', UpdateTime='{}' WHERE Account='{}' AND Ticker='{}';",
                                         report.RiskID, report.OrderCount, report.Trader, report.UpdateTime, report.Account, report.Ticker);
@@ -1512,7 +1516,7 @@ void RiskEngine::UpdateAccountRiskLimit(const Message::TOrderStatus& OrderStatus
         {
             Message::TRiskReport& report = it->second;
             report.CancelCount += 1;
-            XRiskJudge::FormatToFixedBuffer(report.UpdateTime, "{}", Utils::getCurrentTimeUs());
+            XRiskJudge::FormatToFixedBuffer(report.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
             // Update SQLite RiskLimitTable
             std::string SQL = fmt::format("UPDATE RiskLimitTable SET RiskID='{}', CancelCount={}, Trader='{}', UpdateTime='{}' WHERE Account='{}' AND Ticker='{}';",
                                         report.RiskID, report.CancelCount, report.Trader, report.UpdateTime, report.Account, report.Ticker);
@@ -1543,7 +1547,7 @@ void RiskEngine::UpdateAccountRiskLimit(const Message::TOrderStatus& OrderStatus
         {
             Message::TRiskReport& report = it->second;
             report.OrderCount += 1;
-            XRiskJudge::FormatToFixedBuffer(report.UpdateTime, "{}", Utils::getCurrentTimeUs());
+            XRiskJudge::FormatToFixedBuffer(report.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
             // Update SQLite RiskLimitTable
             std::string SQL = fmt::format("UPDATE RiskLimitTable SET RiskID='{}', OrderCount={}, Trader='{}', UpdateTime='{}' WHERE Account='{}' AND Ticker='{}';",
                                         report.RiskID, report.OrderCount, report.Trader, report.UpdateTime, report.Account, report.Ticker);
@@ -1634,7 +1638,7 @@ void RiskEngine::UpdateStrategyPosition(const Message::TOrderStatus& status)
         strategyPos.ShortVolume -= status.TotalTradedVolume;
     }
     XRiskJudge::FormatToFixedBuffer(strategyPos.RiskID, "{}", m_XRiskJudgeConfig.RiskID);
-    XRiskJudge::FormatToFixedBuffer(strategyPos.UpdateTime, "{}", Utils::getCurrentTimeUs());
+    XRiskJudge::FormatToFixedBuffer(strategyPos.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
     // Update SQLite PositionLimitTable
     std::string SQL;
     std::string errorString;
@@ -1716,7 +1720,7 @@ void RiskEngine::UpdateAccountPosition(const Message::TOrderStatus& status)
         accountPos.ShortVolume -= status.TotalTradedVolume;
     }
     XRiskJudge::FormatToFixedBuffer(accountPos.RiskID, "{}", m_XRiskJudgeConfig.RiskID);
-    XRiskJudge::FormatToFixedBuffer(accountPos.UpdateTime, "{}", Utils::getCurrentTimeUs());
+    XRiskJudge::FormatToFixedBuffer(accountPos.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
     // Update SQLite PositionLimitTable
     std::string SQL;
     std::string errorString;
@@ -1873,7 +1877,7 @@ int RiskEngine::sqlite3_callback_RiskLimit(void *data, int argc, char **argv, ch
             limit.OrderLimit = orderLimit;
             limit.OrderCancelLimit = orderCancelLimit;
             XRiskJudge::FormatToFixedBuffer(limit.Trader, "{}", trader);
-            XRiskJudge::FormatToFixedBuffer(limit.UpdateTime, "{}", Utils::getCurrentTimeUs());
+            XRiskJudge::FormatToFixedBuffer(limit.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
         }
     }
     return 0;
@@ -1943,7 +1947,7 @@ int RiskEngine::sqlite3_callback_PositionLimit(void *data, int argc, char **argv
             pos.ExposureLowerLimit = exposureLowerLimit;
             pos.ExposureUpperLimit = exposureUpperLimit;
             XRiskJudge::FormatToFixedBuffer(pos.Trader, "{}", trader);
-            XRiskJudge::FormatToFixedBuffer(pos.UpdateTime, "{}", Utils::getCurrentTimeUs());
+            XRiskJudge::FormatToFixedBuffer(pos.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
         }
     }
     return 0;
@@ -1987,7 +1991,7 @@ int RiskEngine::sqlite3_callback_AccountLocked(void *data, int argc, char **argv
             accountLocked.BusinessType = businessType;
             accountLocked.LockSide = lockSide;
             XRiskJudge::FormatToFixedBuffer(accountLocked.Trader, "{}", trader);
-            XRiskJudge::FormatToFixedBuffer(accountLocked.UpdateTime, "{}", Utils::getCurrentTimeUs());
+            XRiskJudge::FormatToFixedBuffer(accountLocked.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
         }
     }
     return 0;
@@ -2062,65 +2066,65 @@ bool RiskEngine::ParseUpdateRiskLimitCommand(const std::string& cmd, int cmdType
     bool ret = true;
     sql.clear();
     std::vector<std::string> items;
-    Utils::Split(cmd, ",", items);
+    StringUtil::Split(cmd, ",", items);
     if(11 == items.size())
     {
         std::vector<std::string> keyValue;
-        Utils::Split(items[0], ":", keyValue);
+        StringUtil::Split(items[0], ":", keyValue);
         std::string RiskID = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.RiskID, "{}", RiskID);
 
         keyValue.clear();
-        Utils::Split(items[1], ":", keyValue);
+        StringUtil::Split(items[1], ":", keyValue);
         std::string Account = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.Account, "{}", Account);
 
         keyValue.clear();
-        Utils::Split(items[2], ":", keyValue);
+        StringUtil::Split(items[2], ":", keyValue);
         std::string Ticker = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.Ticker, "{}", Ticker);
 
         keyValue.clear();
-        Utils::Split(items[3], ":", keyValue);
+        StringUtil::Split(items[3], ":", keyValue);
         int BusinessType = atoi(keyValue[1].c_str());
         event.BusinessType = BusinessType;
 
         keyValue.clear();
-        Utils::Split(items[4], ":", keyValue);
+        StringUtil::Split(items[4], ":", keyValue);
         int FlowLimit = atoi(keyValue[1].c_str());
         event.FlowLimit = FlowLimit;
 
         keyValue.clear();
-        Utils::Split(items[5], ":", keyValue);
+        StringUtil::Split(items[5], ":", keyValue);
         int CancelCount = atoi(keyValue[1].c_str());
         event.CancelCount = CancelCount;
 
         keyValue.clear();
-        Utils::Split(items[6], ":", keyValue);
+        StringUtil::Split(items[6], ":", keyValue);
         int CancelLimit = atoi(keyValue[1].c_str());
         event.CancelLimit = CancelLimit;
 
         keyValue.clear();
-        Utils::Split(items[7], ":", keyValue);
+        StringUtil::Split(items[7], ":", keyValue);
         int OrderCount = atoi(keyValue[1].c_str());
         event.OrderCount = OrderCount;
 
         keyValue.clear();
-        Utils::Split(items[8], ":", keyValue);
+        StringUtil::Split(items[8], ":", keyValue);
         int OrderLimit = atoi(keyValue[1].c_str());
         event.OrderLimit = OrderLimit;
 
         keyValue.clear();
-        Utils::Split(items[9], ":", keyValue);
+        StringUtil::Split(items[9], ":", keyValue);
         int OrderCancelLimit = atoi(keyValue[1].c_str());
         event.OrderCancelLimit = OrderCancelLimit;
 
         keyValue.clear();
-        Utils::Split(items[10], ":", keyValue);
+        StringUtil::Split(items[10], ":", keyValue);
         std::string Trader = keyValue[1];
 
         XRiskJudge::FormatToFixedBuffer(event.Trader, "{}", Trader);
-        XRiskJudge::FormatToFixedBuffer(event.UpdateTime, "{}", Utils::getCurrentTimeUs());
+        XRiskJudge::FormatToFixedBuffer(event.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
 
         RiskLimitKey key;
         key.Account = Account;
@@ -2198,70 +2202,70 @@ bool RiskEngine::ParseUpdatePositionLimitCommand(const std::string& cmd, int cmd
     bool ret = true;
     sql.clear();
     std::vector<std::string> items;
-    Utils::Split(cmd, ",", items);
+    StringUtil::Split(cmd, ",", items);
     if(12 == items.size())
     {
         std::vector<std::string> keyValue;
-        Utils::Split(items[0], ":", keyValue);
+        StringUtil::Split(items[0], ":", keyValue);
         std::string RiskID = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.RiskID, "{}", RiskID);
 
         keyValue.clear();
-        Utils::Split(items[1], ":", keyValue);
+        StringUtil::Split(items[1], ":", keyValue);
         std::string Account = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.Account, "{}", Account);
 
         keyValue.clear();
-        Utils::Split(items[2], ":", keyValue);
+        StringUtil::Split(items[2], ":", keyValue);
         std::string Ticker = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.Ticker, "{}", Ticker);
 
         keyValue.clear();
-        Utils::Split(items[3], ":", keyValue);
+        StringUtil::Split(items[3], ":", keyValue);
         int EngineID = atoi(keyValue[1].c_str());
         event.EngineID = EngineID;
 
         keyValue.clear();
-        Utils::Split(items[4], ":", keyValue);
+        StringUtil::Split(items[4], ":", keyValue);
         int BusinessType = atoi(keyValue[1].c_str());
         event.BusinessType = BusinessType;
 
         keyValue.clear();
-        Utils::Split(items[5], ":", keyValue);
+        StringUtil::Split(items[5], ":", keyValue);
         int LongVolume = atoi(keyValue[1].c_str());
         event.LongVolume = LongVolume;
 
         keyValue.clear();
-        Utils::Split(items[6], ":", keyValue);
+        StringUtil::Split(items[6], ":", keyValue);
         int ShortVolume = atoi(keyValue[1].c_str());
         event.ShortVolume = ShortVolume;
 
         keyValue.clear();
-        Utils::Split(items[7], ":", keyValue);
+        StringUtil::Split(items[7], ":", keyValue);
         int LongLimit = atoi(keyValue[1].c_str());
         event.LongLimit = LongLimit;
 
         keyValue.clear();
-        Utils::Split(items[8], ":", keyValue);
+        StringUtil::Split(items[8], ":", keyValue);
         int ShortLimit = atoi(keyValue[1].c_str());
         event.ShortLimit = ShortLimit;
 
         keyValue.clear();
-        Utils::Split(items[9], ":", keyValue);
+        StringUtil::Split(items[9], ":", keyValue);
         int ExposureLowerLimit = atoi(keyValue[1].c_str());
         event.ExposureLowerLimit = ExposureLowerLimit;
 
         keyValue.clear();
-        Utils::Split(items[10], ":", keyValue);
+        StringUtil::Split(items[10], ":", keyValue);
         int ExposureUpperLimit = atoi(keyValue[1].c_str());
         event.ExposureUpperLimit = ExposureUpperLimit;
 
         keyValue.clear();
-        Utils::Split(items[11], ":", keyValue);
+        StringUtil::Split(items[11], ":", keyValue);
         std::string Trader = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.Trader, "{}", Trader);
 
-        XRiskJudge::FormatToFixedBuffer(event.UpdateTime, "{}", Utils::getCurrentTimeUs());
+        XRiskJudge::FormatToFixedBuffer(event.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
 
         VirtualPositionKey key;
         key.Account = Account;
@@ -2341,40 +2345,40 @@ bool RiskEngine::ParseUpdateAccountLockedCommand(const std::string& cmd, int cmd
     bool ret = true;
     sql.clear();
     std::vector<std::string> items;
-    Utils::Split(cmd, ",", items);
+    StringUtil::Split(cmd, ",", items);
     if(6 == items.size())
     {
         std::vector<std::string> keyValue;
-        Utils::Split(items[0], ":", keyValue);
+        StringUtil::Split(items[0], ":", keyValue);
         std::string RiskID = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.RiskID, "{}", RiskID);
 
         keyValue.clear();
-        Utils::Split(items[1], ":", keyValue);
+        StringUtil::Split(items[1], ":", keyValue);
         std::string Account = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.Account, "{}", Account);
 
         keyValue.clear();
-        Utils::Split(items[2], ":", keyValue);
+        StringUtil::Split(items[2], ":", keyValue);
         std::string Ticker = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.Ticker, "{}", Ticker);
 
         keyValue.clear();
-        Utils::Split(items[3], ":", keyValue);
+        StringUtil::Split(items[3], ":", keyValue);
         int BusinessType = atoi(keyValue[1].c_str());
         event.BusinessType = BusinessType;
 
         keyValue.clear();
-        Utils::Split(items[4], ":", keyValue);
+        StringUtil::Split(items[4], ":", keyValue);
         int LockSide = atoi(keyValue[1].c_str());
         event.LockSide = LockSide;
 
         keyValue.clear();
-        Utils::Split(items[5], ":", keyValue);
+        StringUtil::Split(items[5], ":", keyValue);
         std::string Trader = keyValue[1];
         XRiskJudge::FormatToFixedBuffer(event.Trader, "{}", Trader);
 
-        XRiskJudge::FormatToFixedBuffer(event.UpdateTime, "{}", Utils::getCurrentTimeUs());
+        XRiskJudge::FormatToFixedBuffer(event.UpdateTime, "{}", TimeUtil::GetCurrentTimeUs());
 
         RiskLimitKey key;
         key.Account = Account;
@@ -2459,11 +2463,11 @@ void RiskEngine::InitAppStatus()
 void RiskEngine::UpdateAppStatus(const std::string& cmd, Message::TAppStatus& AppStatus)
 {
     std::vector<std::string> ItemVec;
-    Utils::Split(cmd, " ", ItemVec);
+    StringUtil::Split(cmd, " ", ItemVec);
     std::string Account;
     for(int i = 0; i < ItemVec.size(); i++)
     {
-        if(Utils::equalWith(ItemVec.at(i), "-a"))
+        if(StringUtil::EqualWith(ItemVec.at(i), "-a"))
         {
             Account = ItemVec.at(i + 1);
             break;
@@ -2471,7 +2475,7 @@ void RiskEngine::UpdateAppStatus(const std::string& cmd, Message::TAppStatus& Ap
     }
     strncpy(AppStatus.Account, Account.c_str(), sizeof(AppStatus.Account));
     std::vector<std::string> Vec;
-    Utils::Split(ItemVec.at(0), "/", Vec);
+    StringUtil::Split(ItemVec.at(0), "/", Vec);
     std::string AppName = Vec.at(Vec.size() - 1);
     strncpy(AppStatus.AppName, AppName.c_str(), sizeof(AppStatus.AppName));
     AppStatus.PID = getpid();
@@ -2495,7 +2499,7 @@ void RiskEngine::UpdateAppStatus(const std::string& cmd, Message::TAppStatus& Ap
     strncpy(AppStatus.CommitID, CommitID.c_str(), sizeof(AppStatus.CommitID));
     strncpy(AppStatus.UtilsCommitID, UTILS_COMMITID, sizeof(AppStatus.UtilsCommitID));
     strncpy(AppStatus.APIVersion, API_VERSION, sizeof(AppStatus.APIVersion));
-    strncpy(AppStatus.StartTime, Utils::getCurrentTimeUs(), sizeof(AppStatus.StartTime));
-    strncpy(AppStatus.LastStartTime, Utils::getCurrentTimeUs(), sizeof(AppStatus.LastStartTime));
-    strncpy(AppStatus.UpdateTime, Utils::getCurrentTimeUs(), sizeof(AppStatus.UpdateTime));
+    strncpy(AppStatus.StartTime, TimeUtil::GetCurrentTimeUs(), sizeof(AppStatus.StartTime));
+    strncpy(AppStatus.LastStartTime, TimeUtil::GetCurrentTimeUs(), sizeof(AppStatus.LastStartTime));
+    strncpy(AppStatus.UpdateTime, TimeUtil::GetCurrentTimeUs(), sizeof(AppStatus.UpdateTime));
 }

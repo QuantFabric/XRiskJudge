@@ -16,11 +16,11 @@
 #include "Util.hpp"
 #include "FMTLogger.hpp"
 #include "SafeUtils.hpp"
-#include "YMLConfig.hpp"
+#include "ConfigUtil.hpp"
 #include "RiskJudgeServer.hpp"
 #include "HPPackClient.h"
 #include "RiskDBManager.hpp"
-#include "LockFreeQueue.hpp"
+#include "PerfUtil.hpp"
 
 
 // 组合键结构体（推荐，性能好）
@@ -157,17 +157,17 @@ protected:
     void InitAppStatus();
     static void UpdateAppStatus(const std::string& cmd, Message::TAppStatus& AppStatus);
 public:
-    static Utils::LockFreeQueue<Message::PackMessage> m_RiskResponseQueue;
+    static PerfUtil::LockFreeQueue<Message::PackMessage> m_RiskResponseQueue;
 private:
     RiskJudgeServer* m_RiskJudgeServer;
     HPPackClient* m_HPPackClient;
-    Utils::XRiskJudgeConfig m_XRiskJudgeConfig;
+    ConfigUtil::XRiskJudgeConfig m_XRiskJudgeConfig;
     std::thread* m_WorkThread; 
     phmap::flat_hash_map<std::string,Message::TOrderStatus,phmap::Hash<std::string>,phmap::EqualTo<std::string>> m_PendingOrderMap;// OrderRef, TOrderStatus
     phmap::flat_hash_map<RiskLimitKey,std::list<Message::TOrderStatus>,RiskLimitKeyHash> m_TickerPendingOrderListMap; // Account+Ticker, OrderList
     phmap::flat_hash_map<std::string,int,phmap::Hash<std::string>,phmap::EqualTo<std::string>> m_OrderCancelledCounterMap;// OrderRef, Cancelled Count
     phmap::flat_hash_map<std::string,int,phmap::Hash<std::string>,phmap::EqualTo<std::string>> m_AccountFlowLimitedMap;// Account, flow counter
-    RiskDBManager* m_RiskDBManager;
+    Utils::RiskDBManager* m_RiskDBManager;
     std::string m_Command;
     // 风控限制：Account, Ticker -> TRiskReport
     static phmap::flat_hash_map<RiskLimitKey,Message::TRiskReport,RiskLimitKeyHash> m_RiskLimitMap;
@@ -176,7 +176,7 @@ private:
     // 风控限制：Account, Ticker -> TRiskReport
     static phmap::flat_hash_map<RiskLimitKey,Message::TRiskReport,RiskLimitKeyHash> m_AccountLockedMap;
 
-    phmap::flat_hash_map<std::string,Utils::TickerProperty,phmap::Hash<std::string>,phmap::EqualTo<std::string>> m_TickerPropertyMap;
+    phmap::flat_hash_map<std::string,ConfigUtil::TickerProperty,phmap::Hash<std::string>,phmap::EqualTo<std::string>> m_TickerPropertyMap;
 };
 
 
